@@ -1,0 +1,25 @@
+# Compiled class files and build outputs
+out/
+bin/
+*.class
+
+# IDE configuration files
+.idea/
+*.iml
+.vscode/
+.project
+.classpath
+.settings/
+
+# Runtime database, logs, and exported receipts
+data/
+logs/
+receipts/
+*.db
+*.mv.db
+*.trace.db
+*.log
+
+# OS generated files
+.DS_Store
+Thumbs.db
