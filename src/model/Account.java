@@ -1,5 +1,7 @@
 package model;
 
+import java.util.concurrent.locks.ReentrantLock;
+
 public class Account {
 
     // Attributes
@@ -7,6 +9,7 @@ public class Account {
     private String accountHolder;
     private String pin;
     protected double balance;
+    private final ReentrantLock transactionLock = new ReentrantLock();
 
     // Constructor 3 tham so (giu tuong thich voi code cu)
     public Account(String accountNumber, String accountHolder, double balance) {
@@ -38,32 +41,62 @@ public class Account {
         this.pin = pin;
     }
 
+    public ReentrantLock getTransactionLock() {
+        return transactionLock;
+    }
+
     public double getBalance() {
-        return balance;
+        transactionLock.lock();
+        try {
+            return balance;
+        } finally {
+            transactionLock.unlock();
+        }
     }
 
     public void setBalance(double balance) {
-        this.balance = balance;
+        transactionLock.lock();
+        try {
+            this.balance = balance;
+        } finally {
+            transactionLock.unlock();
+        }
     }
 
     // Deposit money
     public boolean deposit(double amount) {
-        if (amount <= 0) {
+        if (!Double.isFinite(amount) || amount <= 0) {
             return false;
         }
 
-        balance += amount;
-        return true;
+        transactionLock.lock();
+        try {
+            if (!Double.isFinite(balance + amount)) {
+                return false;
+            }
+            balance += amount;
+            return true;
+        } finally {
+            transactionLock.unlock();
+        }
     }
 
     // Withdraw money
     public boolean withdraw(double amount) {
-        if (amount <= 0 || amount > balance) {
+        if (!Double.isFinite(amount) || amount <= 0) {
             return false;
         }
 
-        balance -= amount;
-        return true;
+        transactionLock.lock();
+        try {
+            if (amount > balance) {
+                return false;
+            }
+            balance -= amount;
+            return true;
+        } finally {
+            transactionLock.unlock();
+        }
     }
 
     // Display account information
