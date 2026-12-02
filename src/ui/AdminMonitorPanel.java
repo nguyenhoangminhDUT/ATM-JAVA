@@ -55,6 +55,7 @@ public class AdminMonitorPanel extends JPanel {
         void onRefresh();
         void onDepositNotes(int n500, int n200, int n100, int n50);
         void onRunConcurrentDemo();
+        void onRunTransferDemo();
         void onBackToAtm();
     }
 
@@ -96,7 +97,9 @@ public class AdminMonitorPanel extends JPanel {
     private final JTable threadTable = new JTable(threadModel);
 
     private final VietcombankTheme.AtmButton runDemoButton = new VietcombankTheme.AtmButton(
-            "Test 10 giao dịch đồng thời", VCB_GREEN, VCB_GREEN_HOVER, Color.WHITE, VCB_DARK_GREEN, 8);
+            "Test 10 luồng rút tiền", VCB_GREEN, VCB_GREEN_HOVER, Color.WHITE, VCB_DARK_GREEN, 8);
+    private final VietcombankTheme.AtmButton runTransferDemoButton = new VietcombankTheme.AtmButton(
+            "Test chuyển khoản chống Deadlock", VCB_DARK_GREEN, VCB_GREEN, Color.WHITE, VCB_DARK_GREEN, 8);
     private final VietcombankTheme.AtmButton depositButton = new VietcombankTheme.AtmButton(
             "Nạp tiền vào két", VCB_GREEN, VCB_GREEN_HOVER, Color.WHITE);
     private final VietcombankTheme.AtmButton quickRefillButton = new VietcombankTheme.AtmButton(
@@ -281,9 +284,15 @@ public class AdminMonitorPanel extends JPanel {
         leftInfo.add(demoStatusLabel);
         top.add(leftInfo, BorderLayout.CENTER);
 
-        runDemoButton.setFont(font(13, true));
-        top.add(runDemoButton, BorderLayout.EAST);
+        JPanel demoButtons = new JPanel(new FlowLayout(FlowLayout.RIGHT, 6, 0));
+        demoButtons.setOpaque(false);
+        runDemoButton.setFont(font(12, true));
+        runTransferDemoButton.setFont(font(12, true));
         runDemoButton.addActionListener(e -> listener.onRunConcurrentDemo());
+        runTransferDemoButton.addActionListener(e -> listener.onRunTransferDemo());
+        demoButtons.add(runDemoButton);
+        demoButtons.add(runTransferDemoButton);
+        top.add(demoButtons, BorderLayout.EAST);
 
         card.add(top, BorderLayout.NORTH);
 
@@ -400,6 +409,7 @@ public class AdminMonitorPanel extends JPanel {
 
     public void setDemoRunning(boolean running, String statusText) {
         runDemoButton.setEnabled(!running);
+        runTransferDemoButton.setEnabled(!running);
         demoStatusLabel.setText(statusText);
         demoStatusLabel.setForeground(running ? VCB_GREEN : TEXT_MUTED);
     }

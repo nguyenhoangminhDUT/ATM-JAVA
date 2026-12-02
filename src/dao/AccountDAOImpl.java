@@ -1,14 +1,20 @@
 package dao;
 
 import exception.AccountNotFoundException;
+import exception.ConcurrencyLockException;
 import exception.InsufficientBalanceException;
+import exception.InsufficientCashException;
 import exception.InvalidAmountException;
 import exception.InvalidPinException;
 import exception.TransactionFailedException;
 import io.SystemLogger;
 import model.Account;
+import model.AtmVault;
 import model.CheckingAccount;
+import model.DispenseResult;
 import model.SavingsAccount;
+import model.Transaction;
+import service.ATMService;
 
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -210,6 +216,139 @@ public class AccountDAOImpl implements IAccountDAO {
             throw new TransactionFailedException("Giao dich chuyen khoan that bai (da rollback): " + e.getMessage());
         } finally {
             closeQuietly(conn);
+        }
+    }
+
+    /**
+     * Ket qua tra ve cua giao dich rut tien nguyen tu (Atomic) tren MySQL.
+     */
+    public static class WithdrawOutcome {
+        private final Account account;
+        private final AtmVault vault;
+        private final DispenseResult dispenseResult;
+        private final Transaction transaction;
+
+        public WithdrawOutcome(Account account, AtmVault vault,
+                               DispenseResult dispenseResult, Transaction transaction) {
+            this.account = account;
+            this.vault = vault;
+            this.dispenseResult = dispenseResult;
+            this.transaction = transaction;
+        }
+
+        public Account getAccount() {
+            return account;
+        }
+
+        public AtmVault getVault() {
+            return vault;
+        }
+
+        public DispenseResult getDispenseResult() {
+            return dispenseResult;
+        }
+
+        public Transaction getTransaction() {
+            return transaction;
+        }
+    }
+
+    /**
+     * Rut tien an toan trong mot SQL Transaction:
+     * khoa ban ghi accounts + atm_vault (FOR UPDATE), goi ATMService tinh to tien & tru so du,
+     * cap nhat CSDL va luu lich su giao dich roi commit() (hoac rollback() neu co loi).
+     */
+    public WithdrawOutcome withdrawAtomic(String accountNumber, double amount, ATMService atmService,
+                                          String txnId, String dateTime)
+            throws InvalidAmountException, AccountNotFoundException,
+                   InsufficientBalanceException, InsufficientCashException,
+                   ConcurrencyLockException, TransactionFailedException {
+
+        Connection conn = null;
+        try {
+            conn = DatabaseManager.getConnection();
+            conn.setAutoCommit(false);
+
+            Account freshAccount = findForUpdate(conn, accountNumber);
+            if (freshAccount == null) {
+                throw new AccountNotFoundException("Khong tim thay tai khoan: " + accountNumber);
+            }
+
+            AtmVault freshVault = findVaultForUpdate(conn, 1);
+            if (freshVault == null) {
+                throw new InsufficientCashException("Khong tim thay du lieu ket tien ATM trong CSDL.");
+            }
+
+            DispenseResult dispenseResult = atmService.withdrawCashWithBreakdown(freshAccount, freshVault, amount);
+
+            updateBalance(conn, accountNumber, freshAccount.getBalance());
+            updateVaultInTx(conn, freshVault);
+
+            String effectiveTxnId = (txnId != null && !txnId.isEmpty())
+                    ? txnId
+                    : "VCB-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase();
+            String effectiveTime = (dateTime != null && !dateTime.isEmpty())
+                    ? dateTime
+                    : LocalDateTime.now().format(TIME_FMT);
+
+            Transaction transaction = new Transaction(
+                    effectiveTxnId, accountNumber, "WITHDRAW", amount, effectiveTime);
+            insertTransaction(conn, effectiveTxnId, accountNumber, "WITHDRAW", amount, effectiveTime);
+
+            conn.commit();
+            SystemLogger.logInfo("Rut tien DB thanh cong: " + accountNumber
+                    + " | -" + String.format("%,.0f VND", amount)
+                    + " | " + dispenseResult.formatBreakdown());
+
+            return new WithdrawOutcome(freshAccount, freshVault, dispenseResult, transaction);
+
+        } catch (InvalidAmountException | AccountNotFoundException
+                 | InsufficientBalanceException | InsufficientCashException
+                 | TransactionFailedException e) {
+            rollbackQuietly(conn);
+            throw e;
+        } catch (SQLException e) {
+            rollbackQuietly(conn);
+            SystemLogger.logError("Rollback rut tien TK " + accountNumber + ": " + e.getMessage());
+            throw new TransactionFailedException("Giao dich rut tien that bai (da rollback): " + e.getMessage());
+        } catch (RuntimeException e) {
+            rollbackQuietly(conn);
+            throw e;
+        } finally {
+            closeQuietly(conn);
+        }
+    }
+
+    private AtmVault findVaultForUpdate(Connection conn, int vaultId) throws SQLException {
+        String sql = "SELECT total_cash, count_500k, count_200k, count_100k, count_50k "
+                   + "FROM atm_vault WHERE id = ? FOR UPDATE";
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setInt(1, vaultId);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    AtmVault vault = new AtmVault(
+                            rs.getInt("count_500k"),
+                            rs.getInt("count_200k"),
+                            rs.getInt("count_100k"),
+                            rs.getInt("count_50k")
+                    );
+                    vault.setTotalCash(rs.getDouble("total_cash"));
+                    return vault;
+                }
+            }
+        }
+        return null;
+    }
+
+    private void updateVaultInTx(Connection conn, AtmVault vault) throws SQLException {
+        String sql = "UPDATE atm_vault SET total_cash = ?, count_500k = ?, count_200k = ?, count_100k = ?, count_50k = ? WHERE id = 1";
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setDouble(1, vault.getTotalCash());
+            ps.setInt(2, vault.getCount500k());
+            ps.setInt(3, vault.getCount200k());
+            ps.setInt(4, vault.getCount100k());
+            ps.setInt(5, vault.getCount50k());
+            ps.executeUpdate();
         }
     }
 

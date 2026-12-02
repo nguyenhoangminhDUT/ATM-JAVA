@@ -5,6 +5,7 @@ import dao.AtmVaultDAOImpl;
 import dao.DatabaseManager;
 import dao.TransactionDAOImpl;
 import exception.AccountNotFoundException;
+import exception.ConcurrencyLockException;
 import exception.InsufficientBalanceException;
 import exception.InsufficientCashException;
 import exception.InvalidAmountException;
@@ -13,12 +14,15 @@ import exception.TransactionFailedException;
 import io.ConfigLoader;
 import io.IReceiptExporter;
 import io.ReceiptExporterImpl;
+import io.SystemLogger;
 import model.Account;
 import model.AtmVault;
 import model.CheckingAccount;
+import model.DispenseResult;
 import model.SavingsAccount;
 import model.Transaction;
 import service.ATMService;
+import service.AccountService;
 
 import javax.swing.BorderFactory;
 import javax.swing.JButton;
@@ -49,7 +53,6 @@ import java.io.IOException;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.ExecutionException;
@@ -108,12 +111,13 @@ public class ATMApplication extends JFrame {
     private final AtmVaultDAOImpl vaultDAO = new AtmVaultDAOImpl();
     private final TransactionDAOImpl transactionDAO = new TransactionDAOImpl();
     private final ATMService atmService = new ATMService();
+    private final AccountService accountService = new AccountService();
     private final IReceiptExporter receiptExporter = new ReceiptExporterImpl();
 
-    private final boolean demoMode;
+    private boolean demoMode;
     private final List<Account> demoAccounts = new ArrayList<>();
     private final List<Transaction> demoTransactions = new ArrayList<>();
-    private final AtmVault demoVault = new AtmVault(20, 20, 20, 20);
+    private final AtmVault demoVault = new AtmVault(50, 50, 50, 50);
 
     private final CardLayout mainLayout = new CardLayout();
     private final JPanel mainCards = new JPanel(mainLayout);
@@ -198,12 +202,12 @@ public class ATMApplication extends JFrame {
     private Timer clockTimer;
 
     public static void main(String[] args) {
-        boolean demoMode = args.length == 0 || !"--database".equals(args[0]);
+        boolean demoMode = args.length > 0 && "--demo".equalsIgnoreCase(args[0]);
         SwingUtilities.invokeLater(() -> new ATMApplication(demoMode).setVisible(true));
     }
 
     public ATMApplication() {
-        this(true);
+        this(false);
     }
 
     public ATMApplication(boolean demoMode) {
@@ -237,6 +241,11 @@ public class ATMApplication extends JFrame {
             }
 
             @Override
+            public void onRunTransferDemo() {
+                runTransferDeadlockDemo();
+            }
+
+            @Override
             public void onBackToAtm() {
                 switchToKiosk(currentAccount == null ? CARD_LOGIN : CARD_MENU);
             }
@@ -251,23 +260,29 @@ public class ATMApplication extends JFrame {
         switchToKiosk(CARD_LOGIN);
 
         if (demoMode) {
-            databaseReady = true;
-            connectionStatus.setText("●  Chế độ mô phỏng Offline");
-            connectionStatus.setForeground(new Color(172, 245, 198));
-            loginStatusLabel.setText("Sẵn sàng • Tài khoản thử: 1001 / PIN: 1234");
-            accountField.setText("1001");
-            pinField.setText("1234");
-            loginButton.setEnabled(true);
-            loadAdminData();
+            activateDemoMode();
         } else {
             initializeDatabase();
         }
     }
 
+    private void activateDemoMode() {
+        this.demoMode = true;
+        databaseReady = true;
+        connectionStatus.setText("●  Chế độ mô phỏng Offline");
+        connectionStatus.setForeground(new Color(172, 245, 198));
+        loginStatusLabel.setText("Sẵn sàng (Offline) • Tài khoản thử: 1001 / PIN: 1234");
+        accountField.setText("1001");
+        pinField.setText("1234");
+        loginButton.setEnabled(true);
+        loadAdminData();
+    }
+
     private void initializeDemoData() {
-        demoAccounts.add(new CheckingAccount("1001", "Nguyễn Văn An", 15_000_000, "1234"));
-        demoAccounts.add(new SavingsAccount("1002", "Trần Thị Bình", 20_000_000, "1234"));
-        demoAccounts.add(new CheckingAccount("1003", "Lê Hoàng Minh", 8_500_000, "5678"));
+        demoAccounts.add(new CheckingAccount("1001", "Nguyen Van A", 15_000_000, "1234"));
+        demoAccounts.add(new SavingsAccount("1002", "Tran Thi B", 20_000_000, "1234"));
+        demoAccounts.add(new CheckingAccount("1003", "Le Hoang C", 8_500_000, "5678"));
+        demoAccounts.add(new SavingsAccount("1004", "Pham Minh D", 12_000_000, "9999"));
         demoTransactions.add(new Transaction("VCB-0001", "1001", "WITHDRAW",
                 500_000, LocalDateTime.now().minusHours(1).format(TIME_FMT)));
     }
@@ -399,25 +414,23 @@ public class ATMApplication extends JFrame {
         JPanel fields = new JPanel(new GridLayout(0, 1, 0, 8));
         fields.setOpaque(false);
 
-        if (demoMode) {
-            JPanel quickRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 0));
-            quickRow.setOpaque(false);
-            quickRow.add(label("Tài khoản demo:", 11, TEXT_MUTED, true));
-            for (Account acc : demoAccounts) {
-                VietcombankTheme.AtmButton chip = new VietcombankTheme.AtmButton(
-                        acc.getAccountNumber(), SCREEN_BG, new Color(206, 234, 217),
-                        VCB_DARK_GREEN, BORDER_LIGHT, 6);
-                chip.setFont(font(11, true));
-                chip.setBorder(BorderFactory.createEmptyBorder(4, 9, 4, 9));
-                chip.addActionListener(e -> {
-                    accountField.setText(acc.getAccountNumber());
-                    pinField.setText(acc.getPin());
-                    hideAlert(loginErrorBanner);
-                });
-                quickRow.add(chip);
-            }
-            fields.add(quickRow);
+        JPanel quickRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 0));
+        quickRow.setOpaque(false);
+        quickRow.add(label("Tài khoản mẫu:", 11, TEXT_MUTED, true));
+        for (Account acc : demoAccounts) {
+            VietcombankTheme.AtmButton chip = new VietcombankTheme.AtmButton(
+                    acc.getAccountNumber(), SCREEN_BG, new Color(206, 234, 217),
+                    VCB_DARK_GREEN, BORDER_LIGHT, 6);
+            chip.setFont(font(11, true));
+            chip.setBorder(BorderFactory.createEmptyBorder(4, 9, 4, 9));
+            chip.addActionListener(e -> {
+                accountField.setText(acc.getAccountNumber());
+                pinField.setText(acc.getPin());
+                hideAlert(loginErrorBanner);
+            });
+            quickRow.add(chip);
         }
+        fields.add(quickRow);
 
         fields.add(label("SỐ TÀI KHOẢN / SỐ THẺ ATM", 11, TEXT_MUTED, true));
         styleInput(accountField);
@@ -1108,7 +1121,8 @@ public class ATMApplication extends JFrame {
                     loginButton.setEnabled(true);
                     connectionStatus.setText("●  MySQL đã kết nối");
                     connectionStatus.setForeground(new Color(172, 245, 198));
-                    loginStatusLabel.setText("Sẵn sàng phục vụ quý khách");
+                    loginStatusLabel.setText("Sẵn sàng phục vụ quý khách • Có thể chọn nhanh TK mẫu bên trên");
+                    loadAdminData();
                 } catch (InterruptedException exception) {
                     Thread.currentThread().interrupt();
                     showError("Khởi tạo CSDL bị gián đoạn.");
@@ -1116,7 +1130,18 @@ public class ATMApplication extends JFrame {
                     connectionStatus.setText("●  Không kết nối được MySQL");
                     connectionStatus.setForeground(new Color(255, 175, 175));
                     loginStatusLabel.setText("Kiểm tra MySQL và cấu hình atm.properties.");
-                    showError(rootMessage(exception));
+                    String errMsg = rootMessage(exception);
+                    SystemLogger.logError("Khoi tao MySQL that bai: " + errMsg);
+                    int choice = JOptionPane.showConfirmDialog(
+                            ATMApplication.this,
+                            "Không thể kết nối MySQL:\n" + errMsg
+                                    + "\n\nBạn có muốn chuyển sang Chế độ Mô phỏng Offline (không cần MySQL) không?",
+                            "Lỗi kết nối MySQL",
+                            JOptionPane.YES_NO_OPTION,
+                            JOptionPane.WARNING_MESSAGE);
+                    if (choice == JOptionPane.YES_OPTION) {
+                        activateDemoMode();
+                    }
                 }
             }
         }.execute();
@@ -1124,6 +1149,10 @@ public class ATMApplication extends JFrame {
 
     private void login() {
         hideAlert(loginErrorBanner);
+        if (!databaseReady) {
+            showAlert(loginErrorBanner, "Hệ thống CSDL chưa sẵn sàng. Vui lòng đợi hoặc kiểm tra MySQL.");
+            return;
+        }
         String accountNumber = accountField.getText().trim();
         String pin = new String(pinField.getPassword()).trim();
         if (accountNumber.isEmpty() || pin.isEmpty()) {
@@ -1232,41 +1261,33 @@ public class ATMApplication extends JFrame {
         final long amount = pendingWithdrawAmount;
         runAsyncTask("Đang xử lý rút tiền...", () -> {
             validateWithdrawAmount(amount);
-            Account account = demoMode
-                    ? findDemoAccount(currentAccount.getAccountNumber())
-                    : accountDAO.findByAccountNumber(currentAccount.getAccountNumber());
-            if (account == null) {
-                throw new AccountNotFoundException("Không tìm thấy tài khoản.");
-            }
-            AtmVault vault = demoMode ? demoVault : vaultDAO.getVault();
-            int[] notes = findNotes(vault, amount);
-            if (notes == null) {
-                throw new InsufficientCashException(
-                        "Két ATM không đủ cơ cấu mệnh giá (500k/200k/100k/50k) để chi trả số tiền này.");
-            }
-
-            // Goi tang Service kiem tra so du & tru tien ket + tai khoan
-            atmService.withdrawCash(account, vault, amount);
-            vault.setCount500k(vault.getCount500k() - notes[0]);
-            vault.setCount200k(vault.getCount200k() - notes[1]);
-            vault.setCount100k(vault.getCount100k() - notes[2]);
-            vault.setCount50k(vault.getCount50k() - notes[3]);
-            vault.recalculateTotal();
-
-            if (!demoMode) {
-                accountDAO.update(account);
-                vaultDAO.updateVault(vault);
-            }
-
             String dateTime = LocalDateTime.now().format(TIME_FMT);
-            Transaction transaction = new Transaction(
-                    "VCB-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase(),
-                    account.getAccountNumber(), "WITHDRAW", amount, dateTime);
+            String txnId = "VCB-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase();
+
+            Account account;
+            AtmVault vault;
+            DispenseResult dispense;
+            Transaction transaction;
 
             if (demoMode) {
+                account = findDemoAccount(currentAccount.getAccountNumber());
+                if (account == null) {
+                    throw new AccountNotFoundException("Không tìm thấy tài khoản.");
+                }
+                vault = demoVault;
+                dispense = atmService.withdrawCashWithBreakdown(account, vault, amount);
+                transaction = new Transaction(txnId, account.getAccountNumber(), "WITHDRAW", amount, dateTime);
                 demoTransactions.add(0, transaction);
+                SystemLogger.logInfo("Rut tien (Offline Demo): " + account.getAccountNumber()
+                        + " | -" + String.format("%,.0f VND", (double) amount)
+                        + " | " + dispense.formatBreakdown());
             } else {
-                transactionDAO.save(transaction);
+                AccountDAOImpl.WithdrawOutcome outcome = accountDAO.withdrawAtomic(
+                        currentAccount.getAccountNumber(), amount, atmService, txnId, dateTime);
+                account = outcome.getAccount();
+                vault = outcome.getVault();
+                dispense = outcome.getDispenseResult();
+                transaction = outcome.getTransaction();
             }
 
             String receiptPath = null;
@@ -1275,11 +1296,12 @@ public class ATMApplication extends JFrame {
                 try {
                     receiptPath = receiptExporter.exportReceipt(transaction, account.getBalance());
                     receiptContent = receiptExporter.readReceipt(receiptPath);
-                } catch (IOException ignored) {
+                } catch (IOException ex) {
+                    SystemLogger.logError("Loi xuat bien lai: " + ex.getMessage());
                     receiptContent = buildFallbackReceipt(transaction, account.getBalance());
                 }
             }
-            return new WithdrawalResult(account, vault, transaction, notes, receiptPath, receiptContent);
+            return new WithdrawalResult(account, vault, transaction, dispense, receiptPath, receiptContent);
         }, res -> {
             currentAccount = res.account;
             updateCustomerHeader(res.account);
@@ -1287,7 +1309,11 @@ public class ATMApplication extends JFrame {
             hardwarePanel.pulseDispense(res.receiptContent != null);
             showScreen(CARD_RESULT);
             loadAdminData();
-        }, ex -> showError(rootMessage(ex)));
+        }, ex -> {
+            String msg = rootMessage(ex);
+            SystemLogger.logError("Rut tien that bai: " + msg);
+            showError(msg);
+        });
     }
 
     private void executeTransfer() {
@@ -1311,12 +1337,6 @@ public class ATMApplication extends JFrame {
 
         runAsyncTask("Đang thực hiện chuyển khoản...", () -> {
             if (demoMode) {
-                if (amount <= 0) {
-                    throw new InvalidAmountException("Số tiền chuyển khoản phải lớn hơn 0!");
-                }
-                if (currentAccount.getAccountNumber().equals(targetAcc)) {
-                    throw new InvalidAmountException("Không thể chuyển khoản cho chính mình!");
-                }
                 Account from = findDemoAccount(currentAccount.getAccountNumber());
                 Account to = findDemoAccount(targetAcc);
                 if (from == null) {
@@ -1325,17 +1345,15 @@ public class ATMApplication extends JFrame {
                 if (to == null) {
                     throw new AccountNotFoundException("Không tìm thấy tài khoản nhận: " + targetAcc);
                 }
-                if (from.getBalance() < amount) {
-                    throw new InsufficientBalanceException("Số dư tài khoản không đủ để chuyển khoản!");
-                }
-                from.withdraw(amount);
-                to.deposit(amount);
+                accountService.transfer(from, to, amount);
                 String now = LocalDateTime.now().format(TIME_FMT);
                 String baseId = UUID.randomUUID().toString().substring(0, 8).toUpperCase();
                 demoTransactions.add(0, new Transaction(
                         "VCB-" + baseId + "-IN", targetAcc, "TRANSFER_IN", amount, now));
                 demoTransactions.add(0, new Transaction(
                         "VCB-" + baseId + "-OUT", from.getAccountNumber(), "TRANSFER_OUT", amount, now));
+                SystemLogger.logInfo("Chuyen khoan (Offline Demo): " + from.getAccountNumber()
+                        + " -> " + targetAcc + " | " + formatMoney(amount));
                 return from;
             } else {
                 accountDAO.transferAtomic(currentAccount.getAccountNumber(), targetAcc, amount);
@@ -1458,7 +1476,12 @@ public class ATMApplication extends JFrame {
         Account source = snapshot.accounts.get(0);
         Account simulatedAccount = new CheckingAccount(
                 source.getAccountNumber(), source.getAccountHolder(), source.getBalance());
-        AtmVault simulatedVault = new AtmVault(snapshot.vault.getTotalCash());
+        boolean hasNoteCounts = snapshot.vault.getCount500k() > 0 || snapshot.vault.getCount200k() > 0
+                || snapshot.vault.getCount100k() > 0 || snapshot.vault.getCount50k() > 0;
+        AtmVault simulatedVault = hasNoteCounts
+                ? new AtmVault(snapshot.vault.getCount500k(), snapshot.vault.getCount200k(),
+                        snapshot.vault.getCount100k(), snapshot.vault.getCount50k())
+                : new AtmVault(snapshot.vault.getTotalCash());
 
         final int totalTasks = 10;
         AtomicInteger completed = new AtomicInteger(0);
@@ -1466,6 +1489,7 @@ public class ATMApplication extends JFrame {
         adminPanel.setDemoRunning(true,
                 "Đang chạy 10 giao dịch đồng thời trên bản sao TK " + source.getAccountNumber()
                         + " (Số dư ban đầu: " + formatMoney(source.getBalance()) + ")");
+        SystemLogger.logInfo("Bat dau demo 10 luong rut tien dong thoi tren ban sao TK " + source.getAccountNumber());
 
         demoExecutor = Executors.newFixedThreadPool(10);
         demoMonitor = new Timer(120, e -> {
@@ -1481,7 +1505,7 @@ public class ATMApplication extends JFrame {
             demoExecutor.submit(() -> {
                 String threadName = Thread.currentThread().getName();
                 SwingUtilities.invokeLater(() -> adminPanel.updateDemoRow(
-                        rowIndex, threadName, "ĐANG CHẠY", amount, "Đang thực thi ATMService.withdrawCash()"));
+                        rowIndex, threadName, "ĐANG CHẠY", amount, "Đang xin ReentrantLock qua TransactionLockManager"));
 
                 try {
                     // Tao do tre nho de giang vien quan sat truc tiep danh sach Thread dang chay
@@ -1492,15 +1516,18 @@ public class ATMApplication extends JFrame {
 
                 String status;
                 String detail;
-                synchronized (simulatedAccount) {
-                    try {
-                        atmService.withdrawCash(simulatedAccount, simulatedVault, amount);
-                        status = "THÀNH CÔNG";
-                        detail = "Số dư còn: " + formatMoney(simulatedAccount.getBalance());
-                    } catch (InvalidAmountException | InsufficientBalanceException | InsufficientCashException ex) {
-                        status = "LỖI";
-                        detail = ex.getClass().getSimpleName() + ": " + ex.getMessage();
-                    }
+                try {
+                    DispenseResult dispense = atmService.withdrawCashWithBreakdown(
+                            simulatedAccount, simulatedVault, amount);
+                    status = "THÀNH CÔNG";
+                    detail = dispense.formatBreakdown() + " | Còn: " + formatMoney(simulatedAccount.getBalance());
+                    SystemLogger.logInfo("Demo luong rut thanh cong " + formatMoney(amount)
+                            + " -> " + dispense.formatBreakdown());
+                } catch (InvalidAmountException | InsufficientBalanceException
+                         | InsufficientCashException | ConcurrencyLockException ex) {
+                    status = "LỖI";
+                    detail = ex.getClass().getSimpleName() + ": " + ex.getMessage();
+                    SystemLogger.logError("Demo luong rut loi: " + detail);
                 }
 
                 final String finalStatus = status;
@@ -1534,8 +1561,110 @@ public class ATMApplication extends JFrame {
                 demoExecutor = null;
                 adminPanel.setActiveThreads(0, Thread.activeCount());
                 adminPanel.setDemoRunning(false,
-                        "Hoàn tất 10/10 luồng đồng thời • Số dư sau test: "
-                                + formatMoney(simulatedAccount.getBalance()) + " (Không ghi vào CSDL)");
+                        "Hoàn tất 10/10 luồng rút tiền • Số dư sau test: "
+                                + formatMoney(simulatedAccount.getBalance())
+                                + " • Két còn: " + formatMoney(simulatedVault.getTotalCash())
+                                + " (Bản sao mô phỏng)");
+                SystemLogger.logInfo("Hoan tat demo 10 luong rut tien dong thoi.");
+            }
+        }.execute();
+    }
+
+    private void runTransferDeadlockDemo() {
+        if (busy || demoExecutor != null) {
+            return;
+        }
+
+        final Account accA = new CheckingAccount("1001-TEST", "Tai khoan A", 10_000_000, "1234");
+        final Account accB = new SavingsAccount("1002-TEST", "Tai khoan B", 10_000_000, "1234");
+        final int totalThreads = 10;
+        final int transfersPerThread = 10;
+        final double stepAmount = 100_000;
+        final AtomicInteger completed = new AtomicInteger(0);
+
+        adminPanel.initDemoRows(totalThreads);
+        adminPanel.setDemoRunning(true,
+                "Đang chạy 10 luồng chuyển khoản chéo (50 lần A→B & 50 lần B→A) bằng Lock Ordering...");
+        SystemLogger.logInfo("Bat dau demo chuyen khoan cheo chong Deadlock (Lock Ordering).");
+
+        demoExecutor = Executors.newFixedThreadPool(totalThreads);
+        demoMonitor = new Timer(120, e -> {
+            int active = demoExecutor instanceof ThreadPoolExecutor
+                    ? ((ThreadPoolExecutor) demoExecutor).getActiveCount() : 0;
+            adminPanel.setActiveThreads(active, Thread.activeCount());
+        });
+        demoMonitor.start();
+
+        for (int i = 0; i < totalThreads; i++) {
+            final int rowIndex = i;
+            final boolean forward = (i % 2 == 0);
+            final String dirLabel = forward ? "A → B (10 lần)" : "B → A (10 lần)";
+            demoExecutor.submit(() -> {
+                String threadName = Thread.currentThread().getName();
+                SwingUtilities.invokeLater(() -> adminPanel.updateDemoRow(
+                        rowIndex, threadName, "ĐANG CHẠY", (long) (stepAmount * transfersPerThread),
+                        "Đang chạy " + dirLabel + " (Lock Ordering)"));
+
+                String status = "THÀNH CÔNG";
+                String detail = "";
+                try {
+                    for (int step = 0; step < transfersPerThread; step++) {
+                        if (forward) {
+                            accountService.transfer(accA, accB, stepAmount);
+                        } else {
+                            accountService.transfer(accB, accA, stepAmount);
+                        }
+                        Thread.sleep(ThreadLocalRandom.current().nextInt(15, 45));
+                    }
+                    detail = dirLabel + " hoàn tất • A=" + formatMoney(accA.getBalance())
+                            + ", B=" + formatMoney(accB.getBalance());
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                    status = "LỖI";
+                    detail = "InterruptedException";
+                } catch (InvalidAmountException | InsufficientBalanceException | ConcurrencyLockException ex) {
+                    status = "LỖI";
+                    detail = ex.getClass().getSimpleName() + ": " + ex.getMessage();
+                    SystemLogger.logError("Loi demo chuyen khoan cheo: " + detail);
+                }
+
+                final String finalStatus = status;
+                final String finalDetail = detail;
+                int doneCount = completed.incrementAndGet();
+                SwingUtilities.invokeLater(() -> {
+                    adminPanel.updateDemoRow(rowIndex, threadName, finalStatus,
+                            (long) (stepAmount * transfersPerThread), finalDetail);
+                    if (doneCount < totalThreads) {
+                        adminPanel.setDemoRunning(true,
+                                "Đang chuyển khoản chéo... Hoàn tất " + doneCount + "/" + totalThreads + " luồng");
+                    }
+                });
+            });
+        }
+
+        new SwingWorker<Void, Void>() {
+            @Override
+            protected Void doInBackground() throws Exception {
+                demoExecutor.shutdown();
+                while (!demoExecutor.isTerminated()) {
+                    Thread.sleep(60);
+                }
+                return null;
+            }
+
+            @Override
+            protected void done() {
+                if (demoMonitor != null) {
+                    demoMonitor.stop();
+                }
+                demoExecutor = null;
+                double totalAfter = accA.getBalance() + accB.getBalance();
+                adminPanel.setActiveThreads(0, Thread.activeCount());
+                adminPanel.setDemoRunning(false,
+                        "Không có Deadlock! Tổng A+B giữ nguyên: " + formatMoney(totalAfter)
+                                + " (A=" + formatMoney(accA.getBalance())
+                                + ", B=" + formatMoney(accB.getBalance()) + ")");
+                SystemLogger.logInfo("Hoan tat demo chuyen khoan cheo: Khong Deadlock, Tong=" + totalAfter);
             }
         }.execute();
     }
@@ -1572,17 +1701,22 @@ public class ATMApplication extends JFrame {
         resultAmountLabel.setText(formatMoney(res.transaction.getAmount()));
         resultBalanceLabel.setText(formatMoney(res.account.getBalance()));
 
-        StringBuilder sb = new StringBuilder();
+        DispenseResult dispense = res.dispenseResult;
         int[] values = {500_000, 200_000, 100_000, 50_000};
+        int[] counts = {
+                dispense.getCount500k(), dispense.getCount200k(),
+                dispense.getCount100k(), dispense.getCount50k()
+        };
+        StringBuilder sb = new StringBuilder();
         for (int i = 0; i < values.length; i++) {
-            if (res.notes[i] > 0) {
+            if (counts[i] > 0) {
                 if (sb.length() > 0) {
                     sb.append("  |  ");
                 }
-                sb.append(String.format("%,d x %d tờ", values[i], res.notes[i]));
+                sb.append(String.format("%,d x %d tờ", values[i], counts[i]));
             }
         }
-        resultNotesLabel.setText(sb.toString());
+        resultNotesLabel.setText(sb.length() > 0 ? sb.toString() : dispense.formatBreakdown());
 
         if (res.receiptContent != null) {
             receiptPreviewArea.setText(res.receiptContent);
@@ -1676,35 +1810,6 @@ public class ATMApplication extends JFrame {
         return cause.getMessage() == null ? "Đã xảy ra lỗi không xác định." : cause.getMessage();
     }
 
-    private static int[] findNotes(AtmVault vault, long amount) {
-        int[] available = {
-                vault.getCount500k(), vault.getCount200k(),
-                vault.getCount100k(), vault.getCount50k()
-        };
-        int[] values = {500_000, 200_000, 100_000, 50_000};
-        return findNotes(available, values, 0, amount, new int[4]);
-    }
-
-    private static int[] findNotes(int[] available, int[] values, int index, long remaining, int[] selected) {
-        if (remaining == 0) {
-            return selected.clone();
-        }
-        if (index == values.length) {
-            return null;
-        }
-        int max = (int) Math.min(available[index], remaining / values[index]);
-        for (int count = max; count >= 0; count--) {
-            selected[index] = count;
-            int[] result = findNotes(available, values, index + 1,
-                    remaining - (long) count * values[index], selected);
-            if (result != null) {
-                return result;
-            }
-        }
-        selected[index] = 0;
-        return null;
-    }
-
     private interface CheckedSupplier<T> {
         T get() throws Exception;
     }
@@ -1713,16 +1818,16 @@ public class ATMApplication extends JFrame {
         final Account account;
         final AtmVault vault;
         final Transaction transaction;
-        final int[] notes;
+        final DispenseResult dispenseResult;
         final String receiptPath;
         final String receiptContent;
 
         WithdrawalResult(Account account, AtmVault vault, Transaction transaction,
-                         int[] notes, String receiptPath, String receiptContent) {
+                         DispenseResult dispenseResult, String receiptPath, String receiptContent) {
             this.account = account;
             this.vault = vault;
             this.transaction = transaction;
-            this.notes = notes;
+            this.dispenseResult = dispenseResult;
             this.receiptPath = receiptPath;
             this.receiptContent = receiptContent;
         }
