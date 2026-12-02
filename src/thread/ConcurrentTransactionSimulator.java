@@ -1,7 +1,9 @@
 package thread;
 
+import exception.CardLockedException;
 import exception.InsufficientBalanceException;
 import exception.InsufficientCashException;
+import exception.InvalidPinException;
 import model.Account;
 import model.AtmVault;
 import model.DispenseResult;
@@ -29,7 +31,41 @@ public final class ConcurrentTransactionSimulator {
         testWithdrawalWithoutExactChangeDoesNotMutateBalances();
         testConcurrentWithdrawals();
         testOppositeDirectionTransfers();
+        testDepositAndPinManagement();
         System.out.println("All concurrent transaction checks passed.");
+    }
+
+    private static void testDepositAndPinManagement() throws Exception {
+        Account account = new Account("4001", "PinTest", 1_000_000, "1234");
+        AtmVault vault = new AtmVault(1, 0, 0, 0);
+        ATMService atmService = new ATMService();
+        AccountService accountService = new AccountService();
+
+        double deposited = atmService.depositCash(account, vault, 1, 1, 0, 0);
+        check(deposited == 700_000 && account.getBalance() == 1_700_000 && vault.getTotalCash() == 1_200_000,
+                "Deposit should credit account and add notes to vault.");
+
+        accountService.changePin(account, "1234", "4321");
+        check("4321".equals(account.getPin()), "PIN should be updated after changePin.");
+
+        try {
+            accountService.changePin(account, "1234", "9999");
+            throw new AssertionError("Expected InvalidPinException for wrong old PIN.");
+        } catch (InvalidPinException expected) {
+            // expected
+        }
+
+        account.incrementFailedAttempts();
+        account.incrementFailedAttempts();
+        account.incrementFailedAttempts();
+        check(account.isLocked(), "Account should lock after 3 failed PIN attempts.");
+
+        try {
+            accountService.changePin(account, "4321", "5555");
+            throw new AssertionError("Expected CardLockedException when locked.");
+        } catch (CardLockedException expected) {
+            // expected
+        }
     }
 
     private static void testWithdrawalWithoutExactChangeDoesNotMutateBalances() throws Exception {

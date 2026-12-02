@@ -5,13 +5,15 @@ CREATE DATABASE IF NOT EXISTS atm_db
 
 USE atm_db;
 
--- 1. Bang luu thong tin tai khoan (Checking / Savings)
+-- 1. Bang luu thong tin tai khoan / the ATM (Checking / Savings, trang thai khoa the, so lan sai PIN)
 CREATE TABLE IF NOT EXISTS accounts (
     account_number VARCHAR(20) PRIMARY KEY,
     account_holder VARCHAR(100) NOT NULL,
     account_type VARCHAR(20) NOT NULL,
     pin VARCHAR(10) NOT NULL,
-    balance DOUBLE NOT NULL
+    balance DOUBLE NOT NULL,
+    status VARCHAR(20) NOT NULL DEFAULT 'ACTIVE',
+    failed_attempts INT NOT NULL DEFAULT 0
 );
 
 -- 2. Bang luu lich su giao dich

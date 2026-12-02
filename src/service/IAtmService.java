@@ -1,4 +1,3 @@
- 
 package service;
 
 import model.Account;
@@ -24,5 +23,9 @@ public interface IAtmService {
                    InsufficientBalanceException,
                    InsufficientCashException,
                    ConcurrencyLockException;
-}
 
+    double depositCash(Account account, AtmVault atmVault,
+                       int n500k, int n200k, int n100k, int n50k)
+            throws InvalidAmountException,
+                   ConcurrencyLockException;
+}

@@ -2,6 +2,8 @@ import dao.AccountDAOImpl;
 import dao.AtmVaultDAOImpl;
 import dao.DatabaseManager;
 import dao.TransactionDAOImpl;
+import exception.CardLockedException;
+import exception.InvalidPinException;
 import exception.TransactionFailedException;
 import io.ConfigLoader;
 import io.IReceiptExporter;
@@ -10,6 +12,7 @@ import io.SystemLogger;
 import model.Account;
 import model.AtmVault;
 import model.Transaction;
+import service.ATMService;
 
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
@@ -94,6 +97,29 @@ public class TestDatabaseAndIO {
 
             SystemLogger.logInfo("Hoan tat chay kiem thu TestDatabaseAndIO.");
             System.out.println("    -> Da ghi nhat ky vao: " + ConfigLoader.getLogFile().getAbsolutePath());
+
+            // 8. Test Nap tien (depositAtomic) va Quan ly the/ma PIN (khoa 3 lan sai -> mo khoa -> doi PIN)
+            System.out.println("\n[8] Test Nap tien vao tai khoan (1004: +500,000 VND) & Khoa/Mo khoa the...");
+            ATMService atmService = new ATMService();
+            AccountDAOImpl.WithdrawOutcome depOut = accountDAO.depositAtomic(
+                    "1004", 1, 0, 0, 0, atmService, null, null);
+            System.out.printf("    -> So du moi cua 1004 sau nap: %,.0f VND | Ket ATM: %,.0f VND%n",
+                    depOut.getAccount().getBalance(), depOut.getVault().getTotalCash());
+
+            for (int attempt = 1; attempt <= 3; attempt++) {
+                try {
+                    accountDAO.authenticate("1004", "0000");
+                } catch (InvalidPinException e) {
+                    System.out.println("    -> Lan sai " + attempt + ": " + e.getMessage());
+                } catch (CardLockedException e) {
+                    System.out.println("    -> Lan sai " + attempt + " (Khoa the): " + e.getMessage());
+                }
+            }
+            accountDAO.setCardLocked("1004", false);
+            accountDAO.changePin("1004", "9999", "8888");
+            Account authNewPin = accountDAO.authenticate("1004", "8888");
+            System.out.println("    -> Mo khoa va doi PIN thanh cong, dang nhap lai: " + authNewPin.getAccountHolder());
+            accountDAO.resetPin("1004", "9999");
 
         } catch (TransactionFailedException e) {
             System.err.println("LOI CSDL: " + e.getMessage());

@@ -5,6 +5,7 @@ import dao.AtmVaultDAOImpl;
 import dao.DatabaseManager;
 import dao.TransactionDAOImpl;
 import exception.AccountNotFoundException;
+import exception.CardLockedException;
 import exception.ConcurrencyLockException;
 import exception.InsufficientBalanceException;
 import exception.InsufficientCashException;
@@ -26,15 +27,18 @@ import service.AccountService;
 
 import javax.swing.BorderFactory;
 import javax.swing.JButton;
+import javax.swing.JCheckBox;
 import javax.swing.JFrame;
 import javax.swing.JLabel;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JPasswordField;
 import javax.swing.JScrollPane;
+import javax.swing.JSpinner;
 import javax.swing.JTable;
 import javax.swing.JTextArea;
 import javax.swing.JTextField;
+import javax.swing.SpinnerNumberModel;
 import javax.swing.SwingConstants;
 import javax.swing.SwingUtilities;
 import javax.swing.SwingWorker;
@@ -103,6 +107,8 @@ public class ATMApplication extends JFrame {
     private static final String CARD_BALANCE = "balance";
     private static final String CARD_HISTORY = "history";
     private static final String CARD_TRANSFER = "transfer";
+    private static final String CARD_DEPOSIT = "deposit";
+    private static final String CARD_CHANGE_PIN = "change_pin";
 
     private static final DateTimeFormatter TIME_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
     private static final DateTimeFormatter CLOCK_FMT = DateTimeFormatter.ofPattern("HH:mm:ss  •  dd/MM/yyyy");
@@ -162,12 +168,29 @@ public class ATMApplication extends JFrame {
 
     // Result screen
     private final JLabel resultTitleLabel = label("GIAO DỊCH THÀNH CÔNG", 20, SUCCESS_TEXT, true);
+    private final JLabel resultAmountTitleLabel = label("Số tiền giao dịch:", 12, TEXT_MUTED, false);
+    private final JLabel resultNotesTitleLabel = label("Cơ cấu tiền mặt:", 12, TEXT_MUTED, false);
     private final JLabel resultTxnLabel = label("—", 12, TEXT_DARK, true);
     private final JLabel resultAmountLabel = label("0 VND", 18, VCB_GREEN, true);
     private final JLabel resultBalanceLabel = label("0 VND", 14, TEXT_DARK, true);
     private final JLabel resultNotesLabel = label("—", 12, VCB_DARK_GREEN, true);
     private final JLabel resultReceiptPathLabel = label("", 11, TEXT_MUTED, false);
     private final JTextArea receiptPreviewArea = new JTextArea(7, 36);
+
+    // Deposit screen
+    private final JSpinner depNote500 = new JSpinner(new SpinnerNumberModel(0, 0, 1000, 1));
+    private final JSpinner depNote200 = new JSpinner(new SpinnerNumberModel(0, 0, 1000, 1));
+    private final JSpinner depNote100 = new JSpinner(new SpinnerNumberModel(0, 0, 1000, 1));
+    private final JSpinner depNote50 = new JSpinner(new SpinnerNumberModel(0, 0, 1000, 1));
+    private final JLabel depTotalLabel = label("0 VND", 20, VCB_GREEN, true);
+    private final JCheckBox depPrintReceiptCheck = new JCheckBox("In biên lai giao dịch (.txt)", true);
+    private final JLabel depErrorBanner = createAlertBanner();
+
+    // Change PIN screen
+    private final JPasswordField oldPinField = new JPasswordField();
+    private final JPasswordField newPinField = new JPasswordField();
+    private final JPasswordField confirmPinField = new JPasswordField();
+    private final JLabel changePinErrorBanner = createAlertBanner();
 
     // Balance screen
     private final JLabel balHolderLabel = label("—", 15, TEXT_DARK, true);
@@ -216,8 +239,8 @@ public class ATMApplication extends JFrame {
         initializeDemoData();
 
         setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
-        setMinimumSize(new Dimension(1040, 720));
-        setSize(1160, 780);
+        setMinimumSize(new Dimension(1080, 760));
+        setSize(1180, 820);
         setLocationRelativeTo(null);
         getContentPane().setBackground(BEZEL_DARK);
         setLayout(new BorderLayout());
@@ -243,6 +266,26 @@ public class ATMApplication extends JFrame {
             @Override
             public void onRunTransferDemo() {
                 runTransferDeadlockDemo();
+            }
+
+            @Override
+            public void onCreateCard(String accountNumber, String holder, String type, String pin, double initialBalance) {
+                createCardAccount(accountNumber, holder, type, pin, initialBalance);
+            }
+
+            @Override
+            public void onToggleLockCard(String accountNumber, boolean currentlyLocked) {
+                toggleCardLock(accountNumber, currentlyLocked);
+            }
+
+            @Override
+            public void onResetPin(String accountNumber, String newPin) {
+                resetCardPin(accountNumber, newPin);
+            }
+
+            @Override
+            public void onDeleteCard(String accountNumber) {
+                deleteCardAccount(accountNumber);
             }
 
             @Override
@@ -391,6 +434,8 @@ public class ATMApplication extends JFrame {
         screenCards.add(buildBalanceScreen(), CARD_BALANCE);
         screenCards.add(buildHistoryScreen(), CARD_HISTORY);
         screenCards.add(buildTransferScreen(), CARD_TRANSFER);
+        screenCards.add(buildDepositScreen(), CARD_DEPOSIT);
+        screenCards.add(buildChangePinScreen(), CARD_CHANGE_PIN);
 
         outerScreen.add(screenCards, BorderLayout.CENTER);
         return outerScreen;
@@ -521,6 +566,7 @@ public class ATMApplication extends JFrame {
         JPanel leftCol = new JPanel(new GridLayout(4, 1, 0, 14));
         leftCol.setOpaque(false);
         leftCol.add(vcbMenuButton("◄   RÚT TIỀN NHANH", true, true, () -> showScreen(CARD_WITHDRAW)));
+        leftCol.add(vcbMenuButton("◄   NẠP TIỀN VÀO TK", true, true, this::openDepositScreen));
         leftCol.add(vcbMenuButton("◄   VẤN TIN SỐ DƯ", true, false, () -> {
             refreshBalance(false);
             showScreen(CARD_BALANCE);
@@ -529,7 +575,6 @@ public class ATMApplication extends JFrame {
             loadAccountHistory();
             showScreen(CARD_HISTORY);
         }));
-        leftCol.add(vcbMenuButton("◄   ADMIN / MONITOR", true, false, this::openAdminView));
 
         JPanel rightCol = new JPanel(new GridLayout(4, 1, 0, 14));
         rightCol.setOpaque(false);
@@ -544,7 +589,7 @@ public class ATMApplication extends JFrame {
             hideAlert(transferErrorBanner);
             showScreen(CARD_TRANSFER);
         }));
-        rightCol.add(vcbMenuButton("LÀM MỚI SỐ DƯ   ►", false, false, () -> refreshBalance(true)));
+        rightCol.add(vcbMenuButton("ĐỔI MÃ PIN   ►", false, false, this::openChangePinScreen));
         rightCol.add(vcbMenuButton("TRẢ THẺ / THOÁT   ►", false, false, this::logout));
 
         columns.add(leftCol);
@@ -729,11 +774,11 @@ public class ATMApplication extends JFrame {
         details.setOpaque(false);
         details.add(label("Mã giao dịch:", 12, TEXT_MUTED, false));
         details.add(resultTxnLabel);
-        details.add(label("Số tiền đã rút:", 12, TEXT_MUTED, false));
+        details.add(resultAmountTitleLabel);
         details.add(resultAmountLabel);
         details.add(label("Số dư còn lại:", 12, TEXT_MUTED, false));
         details.add(resultBalanceLabel);
-        details.add(label("Cơ cấu tiền trả:", 12, TEXT_MUTED, false));
+        details.add(resultNotesTitleLabel);
         details.add(resultNotesLabel);
         leftCard.add(details, BorderLayout.CENTER);
 
@@ -866,6 +911,167 @@ public class ATMApplication extends JFrame {
         return screen;
     }
 
+    private JPanel buildDepositScreen() {
+        JPanel screen = createScreenBase(
+                "NẠP TIỀN MẶT VÀO TÀI KHOẢN",
+                "Đưa từng mệnh giá tiền vào khe hoặc chọn nhanh số tiền cần nạp");
+
+        JPanel centerWrap = new JPanel(new GridBagLayout());
+        centerWrap.setOpaque(false);
+
+        VietcombankTheme.RoundedPanel card = new VietcombankTheme.RoundedPanel(14, CARD_BG, BORDER_LIGHT);
+        card.setPreferredSize(new Dimension(560, 355));
+        card.setLayout(new BorderLayout(0, 10));
+        card.setBorder(BorderFactory.createEmptyBorder(16, 24, 16, 24));
+
+        JPanel top = new JPanel(new BorderLayout(0, 8));
+        top.setOpaque(false);
+
+        JPanel presetRow = new JPanel(new GridLayout(1, 4, 8, 0));
+        presetRow.setOpaque(false);
+        int[][] presets = {
+                {500_000, 1, 0, 0, 0},
+                {1_000_000, 2, 0, 0, 0},
+                {2_000_000, 4, 0, 0, 0},
+                {5_000_000, 10, 0, 0, 0}
+        };
+        for (int[] p : presets) {
+            VietcombankTheme.AtmButton chip = new VietcombankTheme.AtmButton(
+                    String.format("%,d", p[0]), SCREEN_BG, new Color(206, 234, 217),
+                    VCB_DARK_GREEN, BORDER_LIGHT, 8);
+            chip.setFont(font(12, true));
+            chip.addActionListener(e -> {
+                depNote500.setValue(p[1]);
+                depNote200.setValue(p[2]);
+                depNote100.setValue(p[3]);
+                depNote50.setValue(p[4]);
+                updateDepositTotalPreview();
+            });
+            presetRow.add(chip);
+        }
+        top.add(presetRow, BorderLayout.NORTH);
+
+        JPanel spinnerGrid = new JPanel(new GridLayout(4, 2, 12, 8));
+        spinnerGrid.setOpaque(false);
+        addDepositSpinnerRow(spinnerGrid, "Số tờ 500,000 VND:", depNote500);
+        addDepositSpinnerRow(spinnerGrid, "Số tờ 200,000 VND:", depNote200);
+        addDepositSpinnerRow(spinnerGrid, "Số tờ 100,000 VND:", depNote100);
+        addDepositSpinnerRow(spinnerGrid, "Số tờ 50,000 VND:", depNote50);
+        top.add(spinnerGrid, BorderLayout.CENTER);
+
+        JPanel totalRow = new JPanel(new BorderLayout());
+        totalRow.setOpaque(false);
+        JPanel totalLeft = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
+        totalLeft.setOpaque(false);
+        totalLeft.add(label("Tổng tiền nạp: ", 13, TEXT_MUTED, true));
+        totalLeft.add(depTotalLabel);
+        totalRow.add(totalLeft, BorderLayout.WEST);
+
+        depPrintReceiptCheck.setOpaque(false);
+        depPrintReceiptCheck.setFont(font(12, false));
+        depPrintReceiptCheck.setForeground(TEXT_DARK);
+        totalRow.add(depPrintReceiptCheck, BorderLayout.EAST);
+
+        JPanel summaryStack = new JPanel(new GridLayout(0, 1, 0, 4));
+        summaryStack.setOpaque(false);
+        summaryStack.add(totalRow);
+        summaryStack.add(depErrorBanner);
+        top.add(summaryStack, BorderLayout.SOUTH);
+
+        card.add(top, BorderLayout.CENTER);
+
+        JPanel footer = new JPanel(new GridLayout(1, 3, 10, 0));
+        footer.setOpaque(false);
+        footer.add(vcbMenuButton("◄   QUAY LẠI", true, false, () -> showScreen(CARD_MENU)));
+        footer.add(vcbMenuButton("ĐẶT LẠI", true, false, this::resetDepositScreenFields));
+        footer.add(vcbMenuButton("XÁC NHẬN NẠP   ►", false, true, this::executeDeposit));
+        card.add(footer, BorderLayout.SOUTH);
+
+        centerWrap.add(card);
+        screen.add(centerWrap, BorderLayout.CENTER);
+        return screen;
+    }
+
+    private void addDepositSpinnerRow(JPanel grid, String title, JSpinner spinner) {
+        grid.add(label(title, 12, TEXT_DARK, true));
+        spinner.setFont(font(13, true));
+        spinner.addChangeListener(e -> updateDepositTotalPreview());
+        grid.add(spinner);
+    }
+
+    private void updateDepositTotalPreview() {
+        long total = (Integer) depNote500.getValue() * 500_000L
+                + (Integer) depNote200.getValue() * 200_000L
+                + (Integer) depNote100.getValue() * 100_000L
+                + (Integer) depNote50.getValue() * 50_000L;
+        depTotalLabel.setText(formatMoney(total));
+        hideAlert(depErrorBanner);
+    }
+
+    private void resetDepositScreenFields() {
+        depNote500.setValue(0);
+        depNote200.setValue(0);
+        depNote100.setValue(0);
+        depNote50.setValue(0);
+        depPrintReceiptCheck.setSelected(true);
+        updateDepositTotalPreview();
+    }
+
+    private void openDepositScreen() {
+        resetDepositScreenFields();
+        showScreen(CARD_DEPOSIT);
+    }
+
+    private JPanel buildChangePinScreen() {
+        JPanel screen = createScreenBase(
+                "ĐỔI MÃ PIN THẺ ATM",
+                "Mã PIN mới phải gồm từ 4 đến 6 chữ số và khác mã PIN hiện tại");
+
+        JPanel centerWrap = new JPanel(new GridBagLayout());
+        centerWrap.setOpaque(false);
+
+        VietcombankTheme.RoundedPanel card = new VietcombankTheme.RoundedPanel(14, CARD_BG, BORDER_LIGHT);
+        card.setPreferredSize(new Dimension(520, 345));
+        card.setLayout(new BorderLayout(0, 12));
+        card.setBorder(BorderFactory.createEmptyBorder(18, 26, 18, 26));
+
+        JPanel fields = new JPanel(new GridLayout(0, 1, 0, 6));
+        fields.setOpaque(false);
+        fields.add(label("MÃ PIN HIỆN TẠI", 11, TEXT_MUTED, true));
+        styleInput(oldPinField);
+        fields.add(oldPinField);
+
+        fields.add(label("MÃ PIN MỚI (4 - 6 CHỮ SỐ)", 11, TEXT_MUTED, true));
+        styleInput(newPinField);
+        fields.add(newPinField);
+
+        fields.add(label("NHẬP LẠI MÃ PIN MỚI", 11, TEXT_MUTED, true));
+        styleInput(confirmPinField);
+        confirmPinField.addActionListener(e -> executeChangePin());
+        fields.add(confirmPinField);
+
+        fields.add(changePinErrorBanner);
+        card.add(fields, BorderLayout.CENTER);
+
+        JPanel footer = new JPanel(new GridLayout(1, 2, 14, 0));
+        footer.setOpaque(false);
+        footer.add(vcbMenuButton("◄   QUAY LẠI", true, false, () -> showScreen(CARD_MENU)));
+        footer.add(vcbMenuButton("XÁC NHẬN ĐỔI PIN   ►", false, true, this::executeChangePin));
+        card.add(footer, BorderLayout.SOUTH);
+
+        centerWrap.add(card);
+        screen.add(centerWrap, BorderLayout.CENTER);
+        return screen;
+    }
+
+    private void openChangePinScreen() {
+        oldPinField.setText("");
+        newPinField.setText("");
+        confirmPinField.setText("");
+        hideAlert(changePinErrorBanner);
+        showScreen(CARD_CHANGE_PIN);
+    }
+
     private JPanel createScreenBase(String title, String subtitle) {
         JPanel screen = new JPanel(new BorderLayout());
         screen.setBackground(SCREEN_BG);
@@ -959,6 +1165,9 @@ public class ATMApplication extends JFrame {
         } else if (CARD_TRANSFER.equals(name)) {
             activeInputField = transferTargetField;
             SwingUtilities.invokeLater(transferTargetField::requestFocusInWindow);
+        } else if (CARD_CHANGE_PIN.equals(name)) {
+            activeInputField = oldPinField;
+            SwingUtilities.invokeLater(oldPinField::requestFocusInWindow);
         }
     }
 
@@ -977,15 +1186,15 @@ public class ATMApplication extends JFrame {
             };
         } else if (CARD_MENU.equals(card)) {
             leftBezelActions[0] = () -> showScreen(CARD_WITHDRAW);
-            leftBezelActions[1] = () -> {
+            leftBezelActions[1] = this::openDepositScreen;
+            leftBezelActions[2] = () -> {
                 refreshBalance(false);
                 showScreen(CARD_BALANCE);
             };
-            leftBezelActions[2] = () -> {
+            leftBezelActions[3] = () -> {
                 loadAccountHistory();
                 showScreen(CARD_HISTORY);
             };
-            leftBezelActions[3] = this::openAdminView;
 
             rightBezelActions[0] = () -> {
                 otherAmountField.setText("");
@@ -998,7 +1207,7 @@ public class ATMApplication extends JFrame {
                 hideAlert(transferErrorBanner);
                 showScreen(CARD_TRANSFER);
             };
-            rightBezelActions[2] = () -> refreshBalance(true);
+            rightBezelActions[2] = this::openChangePinScreen;
             rightBezelActions[3] = this::logout;
         } else if (CARD_WITHDRAW.equals(card)) {
             leftBezelActions[0] = () -> prepareWithdrawal(500_000);
@@ -1038,6 +1247,13 @@ public class ATMApplication extends JFrame {
         } else if (CARD_TRANSFER.equals(card)) {
             leftBezelActions[3] = () -> showScreen(CARD_MENU);
             rightBezelActions[3] = this::executeTransfer;
+        } else if (CARD_DEPOSIT.equals(card)) {
+            leftBezelActions[3] = () -> showScreen(CARD_MENU);
+            rightBezelActions[2] = this::resetDepositScreenFields;
+            rightBezelActions[3] = this::executeDeposit;
+        } else if (CARD_CHANGE_PIN.equals(card)) {
+            leftBezelActions[3] = () -> showScreen(CARD_MENU);
+            rightBezelActions[3] = this::executeChangePin;
         }
 
         for (int i = 0; i < 4; i++) {
@@ -1055,6 +1271,10 @@ public class ATMApplication extends JFrame {
             executeWithdrawal(true);
         } else if (CARD_TRANSFER.equals(currentScreenCard)) {
             executeTransfer();
+        } else if (CARD_DEPOSIT.equals(currentScreenCard)) {
+            executeDeposit();
+        } else if (CARD_CHANGE_PIN.equals(currentScreenCard)) {
+            executeChangePin();
         }
     }
 
@@ -1084,6 +1304,9 @@ public class ATMApplication extends JFrame {
         otherAmountField.addFocusListener(tracker);
         transferTargetField.addFocusListener(tracker);
         transferAmountField.addFocusListener(tracker);
+        oldPinField.addFocusListener(tracker);
+        newPinField.addFocusListener(tracker);
+        confirmPinField.addFocusListener(tracker);
     }
 
     private void startClock() {
@@ -1165,9 +1388,22 @@ public class ATMApplication extends JFrame {
                 if (acc == null) {
                     throw new AccountNotFoundException("Không tìm thấy tài khoản: " + accountNumber);
                 }
-                if (!acc.getPin().equals(pin)) {
-                    throw new InvalidPinException("Mã PIN không chính xác! Vui lòng thử lại.");
+                if (acc.isLocked()) {
+                    throw new CardLockedException("Thẻ ATM của tài khoản " + accountNumber
+                            + " đang bị khóa! Vui lòng mở khóa ở Admin / Monitor.");
                 }
+                if (!acc.getPin().equals(pin)) {
+                    int attempts = acc.incrementFailedAttempts();
+                    if (attempts >= 3) {
+                        SystemLogger.logError("Khoa the (Offline Demo) do sai PIN 3 lan: " + accountNumber);
+                        throw new CardLockedException("Bạn đã nhập sai mã PIN 3 lần liên tiếp! Thẻ "
+                                + accountNumber + " đã bị khóa.");
+                    }
+                    int remaining = 3 - attempts;
+                    throw new InvalidPinException("Mã PIN không chính xác! Bạn còn "
+                            + remaining + " lần thử trước khi thẻ bị khóa.");
+                }
+                acc.setFailedAttempts(0);
                 return acc;
             }
             return accountDAO.authenticate(accountNumber, pin);
@@ -1177,10 +1413,12 @@ public class ATMApplication extends JFrame {
             hardwarePanel.setCardInserted(true, account.getAccountNumber());
             hardwarePanel.resetDispenserStatus();
             updateCustomerHeader(account);
+            loadAdminData();
             showScreen(CARD_MENU);
         }, ex -> {
             String msg = rootMessage(ex);
             showAlert(loginErrorBanner, msg);
+            loadAdminData();
             showError(msg);
         });
     }
@@ -1374,6 +1612,237 @@ public class ATMApplication extends JFrame {
             showAlert(transferErrorBanner, msg);
             showError(msg);
         });
+    }
+
+    private void executeDeposit() {
+        hideAlert(depErrorBanner);
+        if (currentAccount == null) {
+            return;
+        }
+        final int n500 = (Integer) depNote500.getValue();
+        final int n200 = (Integer) depNote200.getValue();
+        final int n100 = (Integer) depNote100.getValue();
+        final int n50 = (Integer) depNote50.getValue();
+        final boolean printReceipt = depPrintReceiptCheck.isSelected();
+
+        if (n500 + n200 + n100 + n50 <= 0) {
+            showAlert(depErrorBanner, "Vui lòng chọn ít nhất một tờ tiền cần nạp vào tài khoản.");
+            return;
+        }
+
+        runAsyncTask("Đang nạp tiền vào tài khoản...", () -> {
+            String dateTime = LocalDateTime.now().format(TIME_FMT);
+            String txnId = "VCB-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase();
+
+            Account account;
+            AtmVault vault;
+            DispenseResult breakdown;
+            Transaction transaction;
+
+            if (demoMode) {
+                account = findDemoAccount(currentAccount.getAccountNumber());
+                if (account == null) {
+                    throw new AccountNotFoundException("Không tìm thấy tài khoản.");
+                }
+                vault = demoVault;
+                double totalAmount = atmService.depositCash(account, vault, n500, n200, n100, n50);
+                breakdown = new DispenseResult(totalAmount, n500, n200, n100, n50, true);
+                transaction = new Transaction(txnId, account.getAccountNumber(), "DEPOSIT", totalAmount, dateTime);
+                demoTransactions.add(0, transaction);
+                SystemLogger.logInfo("Nap tien TK (Offline Demo): " + account.getAccountNumber()
+                        + " | +" + String.format("%,.0f VND", totalAmount)
+                        + " | " + breakdown.formatBreakdown());
+            } else {
+                AccountDAOImpl.WithdrawOutcome outcome = accountDAO.depositAtomic(
+                        currentAccount.getAccountNumber(), n500, n200, n100, n50, atmService, txnId, dateTime);
+                account = outcome.getAccount();
+                vault = outcome.getVault();
+                breakdown = outcome.getDispenseResult();
+                transaction = outcome.getTransaction();
+            }
+
+            String receiptPath = null;
+            String receiptContent = null;
+            if (printReceipt) {
+                try {
+                    receiptPath = receiptExporter.exportReceipt(transaction, account.getBalance());
+                    receiptContent = receiptExporter.readReceipt(receiptPath);
+                } catch (IOException ex) {
+                    SystemLogger.logError("Loi xuat bien lai nap tien: " + ex.getMessage());
+                    receiptContent = buildFallbackReceipt(transaction, account.getBalance());
+                }
+            }
+            return new WithdrawalResult(account, vault, transaction, breakdown, receiptPath, receiptContent);
+        }, res -> {
+            currentAccount = res.account;
+            updateCustomerHeader(res.account);
+            populateResultScreen(res);
+            hardwarePanel.pulseDispense(res.receiptContent != null);
+            showScreen(CARD_RESULT);
+            loadAdminData();
+        }, ex -> {
+            String msg = rootMessage(ex);
+            showAlert(depErrorBanner, msg);
+            SystemLogger.logError("Nap tien TK that bai: " + msg);
+            showError(msg);
+        });
+    }
+
+    private void executeChangePin() {
+        hideAlert(changePinErrorBanner);
+        if (currentAccount == null) {
+            return;
+        }
+        String oldPin = new String(oldPinField.getPassword()).trim();
+        String newPin = new String(newPinField.getPassword()).trim();
+        String confirmPin = new String(confirmPinField.getPassword()).trim();
+
+        if (oldPin.isEmpty() || newPin.isEmpty() || confirmPin.isEmpty()) {
+            showAlert(changePinErrorBanner, "Vui lòng nhập đầy đủ mã PIN hiện tại và mã PIN mới.");
+            return;
+        }
+        if (!newPin.equals(confirmPin)) {
+            showAlert(changePinErrorBanner, "Mã PIN nhập lại không trùng khớp.");
+            return;
+        }
+
+        runAsyncTask("Đang cập nhật mã PIN...", () -> {
+            if (demoMode) {
+                Account acc = findDemoAccount(currentAccount.getAccountNumber());
+                if (acc == null) {
+                    throw new AccountNotFoundException("Không tìm thấy tài khoản.");
+                }
+                accountService.changePin(acc, oldPin, newPin);
+                SystemLogger.logInfo("Doi ma PIN (Offline Demo): " + acc.getAccountNumber());
+                return acc;
+            } else {
+                accountDAO.changePin(currentAccount.getAccountNumber(), oldPin, newPin);
+                return accountDAO.findByAccountNumber(currentAccount.getAccountNumber());
+            }
+        }, updated -> {
+            currentAccount = updated;
+            oldPinField.setText("");
+            newPinField.setText("");
+            confirmPinField.setText("");
+            JOptionPane.showMessageDialog(this,
+                    "Đổi mã PIN thành công cho thẻ " + updated.getAccountNumber() + "!",
+                    "Đổi mã PIN Vietcombank", JOptionPane.INFORMATION_MESSAGE);
+            showScreen(CARD_MENU);
+        }, ex -> {
+            String msg = rootMessage(ex);
+            showAlert(changePinErrorBanner, msg);
+            showError(msg);
+        });
+    }
+
+    private void createCardAccount(String accountNumber, String holder, String type,
+                                   String pin, double initialBalance) {
+        runAsyncTask("Đang mở thẻ mới...", () -> {
+            Account newAcc = "SAVINGS".equalsIgnoreCase(type)
+                    ? new SavingsAccount(accountNumber, holder, initialBalance, pin)
+                    : new CheckingAccount(accountNumber, holder, initialBalance, pin);
+            if (demoMode) {
+                if (accountNumber.isEmpty() || holder.isEmpty()) {
+                    throw new TransactionFailedException("Số tài khoản và tên chủ thẻ không được để trống!");
+                }
+                if (!pin.matches("\\d{4,6}")) {
+                    throw new InvalidPinException("Mã PIN phải gồm 4 đến 6 chữ số!");
+                }
+                if (initialBalance < 0) {
+                    throw new InvalidAmountException("Số dư ban đầu không được âm!");
+                }
+                if (findDemoAccount(accountNumber) != null) {
+                    throw new TransactionFailedException("Số tài khoản '" + accountNumber + "' đã tồn tại!");
+                }
+                demoAccounts.add(newAcc);
+            } else {
+                accountDAO.createAccount(newAcc);
+            }
+            return newAcc;
+        }, created -> {
+            loadAdminData();
+            JOptionPane.showMessageDialog(this,
+                    "Mở thẻ mới thành công!\nSố thẻ: " + created.getAccountNumber()
+                            + "\nChủ thẻ: " + created.getAccountHolder(),
+                    "Quản lý thẻ ATM", JOptionPane.INFORMATION_MESSAGE);
+        }, ex -> showError(rootMessage(ex)));
+    }
+
+    private void toggleCardLock(String accountNumber, boolean currentlyLocked) {
+        final boolean targetLocked = !currentlyLocked;
+        runAsyncTask(targetLocked ? "Đang khóa thẻ..." : "Đang mở khóa thẻ...", () -> {
+            if (demoMode) {
+                Account acc = findDemoAccount(accountNumber);
+                if (acc == null) {
+                    throw new AccountNotFoundException("Không tìm thấy tài khoản: " + accountNumber);
+                }
+                if (targetLocked) {
+                    acc.setLocked(true);
+                    acc.setFailedAttempts(3);
+                } else {
+                    acc.resetSecurityState();
+                }
+            } else {
+                accountDAO.setCardLocked(accountNumber, targetLocked);
+            }
+            return targetLocked;
+        }, locked -> {
+            if (locked && currentAccount != null && currentAccount.getAccountNumber().equals(accountNumber)) {
+                logout();
+            }
+            loadAdminData();
+            JOptionPane.showMessageDialog(this,
+                    (locked ? "Đã KHÓA thẻ " : "Đã MỞ KHÓA thẻ ") + accountNumber + "!",
+                    "Quản lý thẻ ATM", JOptionPane.INFORMATION_MESSAGE);
+        }, ex -> showError(rootMessage(ex)));
+    }
+
+    private void resetCardPin(String accountNumber, String newPin) {
+        runAsyncTask("Đang cấp lại mã PIN...", () -> {
+            if (demoMode) {
+                Account acc = findDemoAccount(accountNumber);
+                if (acc == null) {
+                    throw new AccountNotFoundException("Không tìm thấy tài khoản: " + accountNumber);
+                }
+                if (newPin == null || !newPin.matches("\\d{4,6}")) {
+                    throw new InvalidPinException("Mã PIN mới phải gồm 4 đến 6 chữ số!");
+                }
+                acc.setPin(newPin);
+                acc.resetSecurityState();
+            } else {
+                accountDAO.resetPin(accountNumber, newPin);
+            }
+            return accountNumber;
+        }, accNum -> {
+            loadAdminData();
+            JOptionPane.showMessageDialog(this,
+                    "Đã cấp lại mã PIN mới (và mở khóa nếu bị khóa) cho thẻ " + accNum + "!",
+                    "Quản lý mã PIN", JOptionPane.INFORMATION_MESSAGE);
+        }, ex -> showError(rootMessage(ex)));
+    }
+
+    private void deleteCardAccount(String accountNumber) {
+        if (currentAccount != null && currentAccount.getAccountNumber().equals(accountNumber)) {
+            showError("Không thể xóa thẻ đang đăng nhập phiên hiện tại. Vui lòng thoát thẻ trước.");
+            return;
+        }
+        runAsyncTask("Đang xóa thẻ...", () -> {
+            if (demoMode) {
+                Account target = findDemoAccount(accountNumber);
+                if (target == null) {
+                    throw new AccountNotFoundException("Không tìm thấy tài khoản: " + accountNumber);
+                }
+                demoAccounts.remove(target);
+            } else {
+                accountDAO.delete(accountNumber);
+            }
+            return accountNumber;
+        }, accNum -> {
+            loadAdminData();
+            JOptionPane.showMessageDialog(this,
+                    "Đã xóa thẻ " + accNum + " khỏi hệ thống!",
+                    "Quản lý thẻ ATM", JOptionPane.INFORMATION_MESSAGE);
+        }, ex -> showError(rootMessage(ex)));
     }
 
     private void loadAccountHistory() {
@@ -1696,7 +2165,10 @@ public class ATMApplication extends JFrame {
     }
 
     private void populateResultScreen(WithdrawalResult res) {
-        resultTitleLabel.setText("GIAO DỊCH THÀNH CÔNG");
+        boolean isDeposit = "DEPOSIT".equalsIgnoreCase(res.transaction.getTransactionType());
+        resultTitleLabel.setText(isDeposit ? "GIAO DỊCH NẠP TIỀN THÀNH CÔNG" : "GIAO DỊCH RÚT TIỀN THÀNH CÔNG");
+        resultAmountTitleLabel.setText(isDeposit ? "Số tiền đã nạp:" : "Số tiền đã rút:");
+        resultNotesTitleLabel.setText(isDeposit ? "Cơ cấu tiền nạp:" : "Cơ cấu tiền trả:");
         resultTxnLabel.setText(res.transaction.getTransactionId());
         resultAmountLabel.setText(formatMoney(res.transaction.getAmount()));
         resultBalanceLabel.setText(formatMoney(res.account.getBalance()));
@@ -1726,8 +2198,8 @@ public class ATMApplication extends JFrame {
         } else {
             receiptPreviewArea.setText(
                     "Quý khách đã chọn KHÔNG IN BIÊN LAI.\n\n"
-                    + "Số tiền rút : " + formatMoney(res.transaction.getAmount()) + "\n"
-                    + "Số dư còn  : " + formatMoney(res.account.getBalance()) + "\n"
+                    + (isDeposit ? "Số tiền nạp : " : "Số tiền rút : ") + formatMoney(res.transaction.getAmount()) + "\n"
+                    + "Số dư mới  : " + formatMoney(res.account.getBalance()) + "\n"
                     + "Cảm ơn quý khách đã sử dụng\n"
                     + "dịch vụ ATM Vietcombank!");
             resultReceiptPathLabel.setText("Bảo vệ môi trường — Không in hóa đơn giấy");

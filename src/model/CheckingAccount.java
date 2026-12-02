@@ -10,6 +10,11 @@ public class CheckingAccount extends Account {
         super(accountNumber, accountHolder, balance, pin);
     }
 
+    public CheckingAccount(String accountNumber, String accountHolder, double balance,
+                           String pin, boolean locked, int failedAttempts) {
+        super(accountNumber, accountHolder, balance, pin, locked, failedAttempts);
+    }
+
     @Override
     public void displayInfo() {
         System.out.println("Account Type: Checking Account");

@@ -1,8 +1,9 @@
-
 package service;
 
 import model.Account;
+import exception.CardLockedException;
 import exception.InvalidAmountException;
+import exception.InvalidPinException;
 import exception.InsufficientBalanceException;
 import exception.ConcurrencyLockException;
 import java.util.Objects;
@@ -88,6 +89,31 @@ public class AccountService {
             to.setBalance(toBalance + amount);
         } finally {
             TransactionLockManager.unlockPair(firstLock, secondLock);
+        }
+    }
+
+    // Doi ma PIN (yeu cau the dang hoat dong, khop PIN cu, PIN moi 4-6 chu so)
+    public void changePin(Account account, String oldPin, String newPin)
+            throws InvalidPinException, CardLockedException {
+        Objects.requireNonNull(account, "account");
+        ReentrantLock lock = account.getTransactionLock();
+        lock.lock();
+        try {
+            if (account.isLocked()) {
+                throw new CardLockedException("The dang bi khoa, khong the doi ma PIN!");
+            }
+            if (oldPin == null || !account.getPin().equals(oldPin)) {
+                throw new InvalidPinException("Ma PIN hien tai khong chinh xac!");
+            }
+            if (newPin == null || !newPin.matches("\\d{4,6}")) {
+                throw new InvalidPinException("Ma PIN moi phai gom 4 den 6 chu so!");
+            }
+            if (newPin.equals(oldPin)) {
+                throw new InvalidPinException("Ma PIN moi khong duoc trung ma PIN cu!");
+            }
+            account.setPin(newPin);
+        } finally {
+            lock.unlock();
         }
     }
 

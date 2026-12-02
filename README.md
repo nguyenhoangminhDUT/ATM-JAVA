@@ -10,7 +10,7 @@
 | :--- | :--- | :--- |
 | **Mở đầu & Chương 1, 2, 3** *(OOP & Cấu trúc Java)* | Đóng gói, kế thừa (`extends`), đa hình (`@Override displayInfo()`), cấu trúc lớp thực thể | `src/model/`: `Account`, `CheckingAccount`, `SavingsAccount`, `AtmVault`, `Transaction`, `DispenseResult` |
 | **Chương 4** *(Interface & Package)* | Tổ chức mã nguồn theo 7 package độc lập; giao tiếp qua Interface | `src/service/IAtmService.java`, `src/dao/IAccountDAO.java`, `ITransactionDAO.java`, `IAtmVaultDAO.java`, `src/io/IReceiptExporter.java` |
-| **Chương 5** *(Exception)* | Định nghĩa bộ ngoại lệ nghiệp vụ và xử lý `try-catch-finally`, hiển thị thông báo trên UI | `src/exception/`: `InvalidAmountException`, `InsufficientBalanceException`, `InsufficientCashException`, `AccountNotFoundException`, `InvalidPinException`, `TransactionFailedException`, `ConcurrencyLockException` |
+| **Chương 5** *(Exception)* | Định nghĩa bộ ngoại lệ nghiệp vụ và xử lý `try-catch-finally`, hiển thị thông báo trên UI | `src/exception/`: `InvalidAmountException`, `InsufficientBalanceException`, `InsufficientCashException`, `AccountNotFoundException`, `InvalidPinException`, `CardLockedException`, `TransactionFailedException`, `ConcurrencyLockException` |
 | **Chương 6** *(Lập trình giao diện)* | Java Swing `CardLayout` chuyển màn hình, bàn phím số mô phỏng, bảng điều khiển Admin & Monitor | `src/ui/`: `ATMApplication`, `AdminMonitorPanel`, `AtmHardwarePanel`, `VietcombankTheme` |
 | **Chương 7** *(Lập trình đa tuyến)* | `ReentrantLock`, `tryLock(timeout)` và **Lock Ordering** tránh Deadlock; `synchronized` ghi log; `ExecutorService` | `src/service/TransactionLockManager.java`, `ATMService.java`, `AccountService.java`, `src/thread/ConcurrentTransactionSimulator.java`, `src/io/SystemLogger.java` |
 | **Chương 8** *(Luồng vào ra I/O)* | `FileInputStream` + `Properties` đọc cấu hình; `BufferedWriter` / `PrintWriter` xuất biên lai `.txt` & ghi log; `BufferedReader` đọc biên lai | `atm.properties`, `src/io/`: `ConfigLoader`, `ReceiptExporterImpl`, `SystemLogger` |
@@ -38,7 +38,11 @@ ATM-JAVA-main/
 
 ---
 
-## 3. Hướng dẫn cài đặt & chạy chương trình
+## 3. Chức năng chính & Hướng dẫn chạy chương trình
+
+### Các chức năng đã hoàn thành
+* **Khách hàng (Kiosk ATM):** Đăng nhập bằng số tài khoản & mã PIN (tự động khóa thẻ nếu nhập sai 3 lần liên tiếp), Rút tiền mặt (thuật toán quay lui chia mệnh giá 500k/200k/100k/50k), Nạp tiền mặt theo mệnh giá vào tài khoản, Chuyển khoản nội bộ (Lock Ordering + SQL Transaction), Vấn tin số dư, Xem sao kê, Đổi mã PIN và Xuất/Đọc biên lai `.txt`.
+* **Quản trị viên (Admin / Monitor):** Quản lý thẻ & mã PIN (mở thẻ mới, khóa/mở khóa thẻ, cấp lại PIN, xóa thẻ), theo dõi tồn quỹ 4 mệnh giá và nạp thêm tiền mặt vào két ATM, kích hoạt kiểm thử 10 luồng rút tiền đồng thời và 10 luồng chuyển khoản chéo chống Deadlock.
 
 ### Yêu cầu
 * **Java JDK 11+** (đã kiểm tra tốt trên JDK 26).

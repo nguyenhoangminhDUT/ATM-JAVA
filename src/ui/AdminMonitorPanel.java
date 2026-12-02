@@ -5,12 +5,17 @@ import model.AtmVault;
 import model.Transaction;
 
 import javax.swing.BorderFactory;
+import javax.swing.JComboBox;
 import javax.swing.JLabel;
+import javax.swing.JOptionPane;
 import javax.swing.JPanel;
+import javax.swing.JPasswordField;
 import javax.swing.JProgressBar;
 import javax.swing.JScrollPane;
 import javax.swing.JSpinner;
 import javax.swing.JTable;
+import javax.swing.JTextField;
+import javax.swing.ListSelectionModel;
 import javax.swing.SpinnerNumberModel;
 import javax.swing.SwingConstants;
 import javax.swing.table.DefaultTableCellRenderer;
@@ -45,10 +50,9 @@ import static ui.VietcombankTheme.styleTable;
 
 /**
  * Bang dieu khien Admin / Monitor:
- * - Theo doi so luong to tien tung menh gia trong ket ATM
- * - Nap them tien vao ket ATM
- * - Kich hoat "Test 10 giao dich dong thoi" va xem danh sach Thread dang chay truc tiep
- * - Xem danh sach tai khoan & lich su giao dich gan day
+ * - Quan ly the & ma PIN (mo the moi, khoa/mo khoa the, cap lai PIN, xoa the)
+ * - Theo doi so luong to tien tung menh gia & nap them tien vao ket ATM
+ * - Kich hoat kiem thu 10 luong rut tien & chuyen khoan cheo chong Deadlock
  */
 public class AdminMonitorPanel extends JPanel {
     public interface Listener {
@@ -56,6 +60,10 @@ public class AdminMonitorPanel extends JPanel {
         void onDepositNotes(int n500, int n200, int n100, int n50);
         void onRunConcurrentDemo();
         void onRunTransferDemo();
+        void onCreateCard(String accountNumber, String holder, String type, String pin, double initialBalance);
+        void onToggleLockCard(String accountNumber, boolean currentlyLocked);
+        void onResetPin(String accountNumber, String newPin);
+        void onDeleteCard(String accountNumber);
         void onBackToAtm();
     }
 
@@ -86,7 +94,7 @@ public class AdminMonitorPanel extends JPanel {
     private final JLabel depositPreviewLabel = label("Tổng nạp: 0 VND", 12, VCB_GREEN, true);
 
     private final DefaultTableModel accountModel = readOnlyModel(
-            "Số TK", "Chủ tài khoản", "Loại", "Số dư");
+            "Số TK", "Chủ tài khoản", "Loại", "Trạng thái", "Số dư");
     private final DefaultTableModel transactionModel = readOnlyModel(
             "Mã GD", "Số TK", "Loại", "Số tiền", "Thời gian");
     private final DefaultTableModel threadModel = readOnlyModel(
@@ -123,8 +131,8 @@ public class AdminMonitorPanel extends JPanel {
 
         JPanel titleBox = new JPanel(new GridLayout(2, 1, 0, 2));
         titleBox.setOpaque(false);
-        titleBox.add(label("BẢNG ĐIỀU KHIỂN ADMIN & MONITOR KÉT TIỀN ATM", 18, VCB_DARK_GREEN, true));
-        titleBox.add(label("Quản lý tồn quỹ theo mệnh giá, nạp tiền mặt và giám sát Thread giao dịch đồng thời",
+        titleBox.add(label("BẢNG ĐIỀU KHIỂN ADMIN & QUẢN LÝ THẺ / KÉT TIỀN ATM", 18, VCB_DARK_GREEN, true));
+        titleBox.add(label("Quản lý thẻ & mã PIN, nạp tiền két ATM và giám sát giao dịch đa luồng",
                 12, TEXT_MUTED, false));
         top.add(titleBox, BorderLayout.WEST);
 
@@ -140,7 +148,6 @@ public class AdminMonitorPanel extends JPanel {
         actions.add(backBtn);
         top.add(actions, BorderLayout.EAST);
 
-        // Hang metric ket tien + so luong to + thread dang chay
         JPanel metricsRow = new JPanel(new GridLayout(1, 6, 10, 0));
         metricsRow.setOpaque(false);
         metricsRow.add(summaryMetricCard("TỔNG TIỀN TRONG KÉT", totalCashValue,
@@ -159,15 +166,13 @@ public class AdminMonitorPanel extends JPanel {
         JPanel body = new JPanel(new BorderLayout(0, 10));
         body.setOpaque(false);
 
-        // Phan tren: Tai khoan + Giao dich
         JPanel tablesRow = new JPanel(new GridLayout(1, 2, 12, 0));
         tablesRow.setOpaque(false);
-        tablesRow.setPreferredSize(new Dimension(100, 172));
-        tablesRow.add(buildTableCard("DANH SÁCH TÀI KHOẢN", accountTable));
+        tablesRow.setPreferredSize(new Dimension(100, 215));
+        tablesRow.add(buildAccountManagementCard());
         tablesRow.add(buildTableCard("GIAO DỊCH GẦN ĐÂY", transactionTable));
         body.add(tablesRow, BorderLayout.NORTH);
 
-        // Phan duoi: Nap tien (trai) + Test 10 giao dich dong thoi & Thread monitor (phai)
         JPanel lower = new JPanel(new BorderLayout(12, 0));
         lower.setOpaque(false);
         lower.add(buildDepositCard(), BorderLayout.WEST);
@@ -175,6 +180,148 @@ public class AdminMonitorPanel extends JPanel {
         body.add(lower, BorderLayout.CENTER);
 
         return body;
+    }
+
+    private JPanel buildAccountManagementCard() {
+        VietcombankTheme.RoundedPanel card = new VietcombankTheme.RoundedPanel(10, CARD_BG, BORDER_LIGHT);
+        card.setLayout(new BorderLayout(0, 6));
+        card.setBorder(BorderFactory.createEmptyBorder(10, 12, 10, 12));
+        card.add(label("QUẢN LÝ THẺ & TÀI KHOẢN KHÁCH HÀNG", 11, VCB_DARK_GREEN, true), BorderLayout.NORTH);
+
+        styleTable(accountTable);
+        accountTable.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        accountTable.getColumnModel().getColumn(0).setPreferredWidth(58);
+        accountTable.getColumnModel().getColumn(1).setPreferredWidth(120);
+        accountTable.getColumnModel().getColumn(2).setPreferredWidth(70);
+        accountTable.getColumnModel().getColumn(3).setPreferredWidth(92);
+        accountTable.getColumnModel().getColumn(4).setPreferredWidth(105);
+        accountTable.getColumnModel().getColumn(3).setCellRenderer(new CardStatusRenderer());
+
+        JScrollPane scroll = new JScrollPane(accountTable);
+        scroll.setBorder(BorderFactory.createLineBorder(BORDER_LIGHT));
+        card.add(scroll, BorderLayout.CENTER);
+
+        JPanel cardActions = new JPanel(new GridLayout(1, 4, 6, 0));
+        cardActions.setOpaque(false);
+
+        VietcombankTheme.AtmButton createBtn = compactCardBtn("+ Mở thẻ", VCB_GREEN, VCB_GREEN_HOVER, Color.WHITE);
+        VietcombankTheme.AtmButton lockBtn = compactCardBtn("Khóa/Mở thẻ", new Color(255, 244, 214),
+                new Color(255, 232, 175), new Color(145, 95, 0));
+        VietcombankTheme.AtmButton resetPinBtn = compactCardBtn("Cấp lại PIN", new Color(230, 244, 236),
+                new Color(208, 235, 219), VCB_DARK_GREEN);
+        VietcombankTheme.AtmButton deleteBtn = compactCardBtn("Xóa thẻ", ERROR_BG,
+                new Color(255, 214, 218), ERROR_TEXT);
+
+        createBtn.addActionListener(e -> showCreateCardDialog());
+        lockBtn.addActionListener(e -> handleToggleLockSelected());
+        resetPinBtn.addActionListener(e -> showResetPinDialog());
+        deleteBtn.addActionListener(e -> handleDeleteSelected());
+
+        cardActions.add(createBtn);
+        cardActions.add(lockBtn);
+        cardActions.add(resetPinBtn);
+        cardActions.add(deleteBtn);
+        card.add(cardActions, BorderLayout.SOUTH);
+
+        return card;
+    }
+
+    private VietcombankTheme.AtmButton compactCardBtn(String text, Color bg, Color hover, Color fg) {
+        VietcombankTheme.AtmButton btn = new VietcombankTheme.AtmButton(text, bg, hover, fg, BORDER_LIGHT, 6);
+        btn.setFont(font(11, true));
+        btn.setBorder(BorderFactory.createEmptyBorder(5, 6, 5, 6));
+        return btn;
+    }
+
+    private void showCreateCardDialog() {
+        JTextField accField = new JTextField();
+        JTextField holderField = new JTextField();
+        JComboBox<String> typeBox = new JComboBox<>(new String[]{"CHECKING", "SAVINGS"});
+        JPasswordField pinField = new JPasswordField();
+        JTextField balanceField = new JTextField("5000000");
+
+        JPanel form = new JPanel(new GridLayout(5, 2, 8, 8));
+        form.add(new JLabel("Số tài khoản / Số thẻ:"));
+        form.add(accField);
+        form.add(new JLabel("Họ tên chủ thẻ:"));
+        form.add(holderField);
+        form.add(new JLabel("Loại tài khoản:"));
+        form.add(typeBox);
+        form.add(new JLabel("Mã PIN (4-6 chữ số):"));
+        form.add(pinField);
+        form.add(new JLabel("Số dư ban đầu (VND):"));
+        form.add(balanceField);
+
+        int res = JOptionPane.showConfirmDialog(this, form, "Mở thẻ ATM mới",
+                JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
+        if (res != JOptionPane.OK_OPTION) {
+            return;
+        }
+
+        double initialBalance;
+        try {
+            initialBalance = Double.parseDouble(balanceField.getText().trim().replace(",", ""));
+        } catch (NumberFormatException ex) {
+            JOptionPane.showMessageDialog(this, "Số dư ban đầu không hợp lệ!", "Lỗi", JOptionPane.ERROR_MESSAGE);
+            return;
+        }
+
+        listener.onCreateCard(
+                accField.getText().trim(),
+                holderField.getText().trim(),
+                (String) typeBox.getSelectedItem(),
+                new String(pinField.getPassword()).trim(),
+                initialBalance);
+    }
+
+    private void handleToggleLockSelected() {
+        int row = accountTable.getSelectedRow();
+        if (row < 0) {
+            JOptionPane.showMessageDialog(this, "Vui lòng chọn một thẻ trong bảng để Khóa hoặc Mở khóa.",
+                    "Chưa chọn thẻ", JOptionPane.WARNING_MESSAGE);
+            return;
+        }
+        String accNum = accountModel.getValueAt(row, 0).toString();
+        String statusText = accountModel.getValueAt(row, 3).toString();
+        boolean currentlyLocked = statusText.startsWith("Bị khóa");
+        listener.onToggleLockCard(accNum, currentlyLocked);
+    }
+
+    private void showResetPinDialog() {
+        int row = accountTable.getSelectedRow();
+        if (row < 0) {
+            JOptionPane.showMessageDialog(this, "Vui lòng chọn một thẻ trong bảng để cấp lại mã PIN.",
+                    "Chưa chọn thẻ", JOptionPane.WARNING_MESSAGE);
+            return;
+        }
+        String accNum = accountModel.getValueAt(row, 0).toString();
+        JPasswordField newPinField = new JPasswordField();
+        JPanel panel = new JPanel(new GridLayout(2, 1, 4, 4));
+        panel.add(new JLabel("Nhập mã PIN mới (4-6 chữ số) cho thẻ " + accNum + ":"));
+        panel.add(newPinField);
+
+        int res = JOptionPane.showConfirmDialog(this, panel, "Cấp lại mã PIN",
+                JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
+        if (res == JOptionPane.OK_OPTION) {
+            listener.onResetPin(accNum, new String(newPinField.getPassword()).trim());
+        }
+    }
+
+    private void handleDeleteSelected() {
+        int row = accountTable.getSelectedRow();
+        if (row < 0) {
+            JOptionPane.showMessageDialog(this, "Vui lòng chọn một thẻ trong bảng để xóa.",
+                    "Chưa chọn thẻ", JOptionPane.WARNING_MESSAGE);
+            return;
+        }
+        String accNum = accountModel.getValueAt(row, 0).toString();
+        String holder = accountModel.getValueAt(row, 1).toString();
+        int confirm = JOptionPane.showConfirmDialog(this,
+                "Bạn có chắc chắn muốn xóa thẻ " + accNum + " (" + holder + ") không?",
+                "Xác nhận xóa thẻ", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE);
+        if (confirm == JOptionPane.YES_OPTION) {
+            listener.onDeleteCard(accNum);
+        }
     }
 
     private JPanel summaryMetricCard(String title, JLabel mainVal, JLabel subVal) {
@@ -346,10 +493,14 @@ public class AdminMonitorPanel extends JPanel {
     public void updateAccounts(List<Account> accounts) {
         accountModel.setRowCount(0);
         for (Account acc : accounts) {
+            String statusText = acc.isLocked()
+                    ? "Bị khóa"
+                    : (acc.getFailedAttempts() > 0 ? "Hoạt động (" + acc.getFailedAttempts() + "/3)" : "Hoạt động");
             accountModel.addRow(new Object[]{
                     acc.getAccountNumber(),
                     acc.getAccountHolder(),
                     acc.getClass().getSimpleName().replace("Account", ""),
+                    statusText,
                     formatMoney(acc.getBalance())
             });
         }
@@ -428,6 +579,28 @@ public class AdminMonitorPanel extends JPanel {
         bar.setBackground(new Color(224, 236, 229));
         bar.setForeground(VCB_LIME);
         return bar;
+    }
+
+    private static class CardStatusRenderer extends DefaultTableCellRenderer {
+        @Override
+        public Component getTableCellRendererComponent(JTable table, Object value,
+                boolean isSelected, boolean hasFocus, int row, int column) {
+            Component comp = super.getTableCellRendererComponent(
+                    table, value, isSelected, hasFocus, row, column);
+            String text = value == null ? "" : value.toString();
+            setHorizontalAlignment(SwingConstants.CENTER);
+            setFont(font(11, true));
+            if (!isSelected) {
+                if (text.startsWith("Bị khóa")) {
+                    comp.setBackground(ERROR_BG);
+                    comp.setForeground(ERROR_TEXT);
+                } else {
+                    comp.setBackground(SUCCESS_BG);
+                    comp.setForeground(SUCCESS_TEXT);
+                }
+            }
+            return comp;
+        }
     }
 
     private static class ThreadStatusRenderer extends DefaultTableCellRenderer {

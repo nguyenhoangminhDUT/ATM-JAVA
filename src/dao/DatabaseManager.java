@@ -132,16 +132,19 @@ public class DatabaseManager {
         try (Connection conn = getConnection();
              Statement stmt = conn.createStatement()) {
 
-            // Bang accounts
+            // Bang accounts (bo sung trang thai the ACTIVE/LOCKED va so lan sai PIN)
             stmt.executeUpdate(
                 "CREATE TABLE IF NOT EXISTS accounts ("
                 + "account_number VARCHAR(20) PRIMARY KEY,"
                 + "account_holder VARCHAR(100) NOT NULL,"
                 + "account_type VARCHAR(20) NOT NULL,"
                 + "pin VARCHAR(10) NOT NULL,"
-                + "balance DOUBLE NOT NULL"
+                + "balance DOUBLE NOT NULL,"
+                + "status VARCHAR(20) NOT NULL DEFAULT 'ACTIVE',"
+                + "failed_attempts INT NOT NULL DEFAULT 0"
                 + ")"
             );
+            ensureAccountsSecurityColumns(conn);
 
             // Bang transactions
             stmt.executeUpdate(
@@ -176,12 +179,31 @@ public class DatabaseManager {
         }
     }
 
+    private static void ensureAccountsSecurityColumns(Connection conn) throws SQLException {
+        if (!columnExists(conn, "accounts", "status")) {
+            try (Statement st = conn.createStatement()) {
+                st.executeUpdate("ALTER TABLE accounts ADD COLUMN status VARCHAR(20) NOT NULL DEFAULT 'ACTIVE'");
+            }
+        }
+        if (!columnExists(conn, "accounts", "failed_attempts")) {
+            try (Statement st = conn.createStatement()) {
+                st.executeUpdate("ALTER TABLE accounts ADD COLUMN failed_attempts INT NOT NULL DEFAULT 0");
+            }
+        }
+    }
+
+    private static boolean columnExists(Connection conn, String tableName, String columnName) throws SQLException {
+        try (ResultSet rs = conn.getMetaData().getColumns(conn.getCatalog(), null, tableName, columnName)) {
+            return rs.next();
+        }
+    }
+
     private static void seedInitialData(Connection conn) throws SQLException {
         // Chen tai khoan mau neu bang accounts dang rong
         try (Statement stmt = conn.createStatement();
              ResultSet rs = stmt.executeQuery("SELECT COUNT(*) FROM accounts")) {
             if (rs.next() && rs.getInt(1) == 0) {
-                String insertSql = "INSERT INTO accounts (account_number, account_holder, account_type, pin, balance) VALUES (?, ?, ?, ?, ?)";
+                String insertSql = "INSERT INTO accounts (account_number, account_holder, account_type, pin, balance, status, failed_attempts) VALUES (?, ?, ?, ?, ?, 'ACTIVE', 0)";
                 try (PreparedStatement ps = conn.prepareStatement(insertSql)) {
                     Object[][] sampleAccounts = {
                         { "1001", "Nguyen Van A", "CHECKING", "1234", 15000000.0 },
